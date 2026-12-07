@@ -179,7 +179,8 @@ function buildGalleryMarkup(images, wrapperClass) {
     <button type="button" class="gallery-arrow gallery-prev" data-dir="-1" aria-label="Photo précédente">&#8249;</button>
     <button type="button" class="gallery-arrow gallery-next" data-dir="1" aria-label="Photo suivante">&#8250;</button>
   `;
-  return `<div class="${wrapperClass} gallery-slider">${slides}${arrows}<div class="gallery-dots">${dots}</div></div>`;
+  const counter = `<span class="gallery-counter">1/${list.length}</span>`;
+  return `<div class="${wrapperClass} gallery-slider">${slides}${arrows}${counter}<div class="gallery-dots">${dots}</div></div>`;
 }
 
 function productGalleryImages(product) {
@@ -193,21 +194,50 @@ function goToGallerySlide(slider, index) {
   const safeIndex = ((index % slides.length) + slides.length) % slides.length;
   slides.forEach((s, i) => s.classList.toggle("active", i === safeIndex));
   slider.querySelectorAll(".gallery-dot").forEach((d, i) => d.classList.toggle("active", i === safeIndex));
+  const counter = slider.querySelector(".gallery-counter");
+  if (counter) counter.textContent = `${safeIndex + 1}/${slides.length}`;
 }
 
-/** Navigation manuelle de la galerie : le client clique '<'/'>' ou un point pour changer de photo. */
+/**
+ * Galerie façon Facebook / TikTok :
+ *  - on glisse la photo avec le doigt (gauche / droite), ou on clique les flèches / points
+ *  - un appui sur la photo d'une carte ouvre la fiche du produit
+ */
 function bindGalleryControls() {
+  let touch = null;
+  let swipedAt = 0;
+
+  function currentIndex(slider) {
+    const slides = Array.from(slider.querySelectorAll(":scope > .slide"));
+    const idx = slides.findIndex((s) => s.classList.contains("active"));
+    return idx === -1 ? 0 : idx;
+  }
+
+  document.addEventListener("touchstart", (event) => {
+    const slider = event.target.closest(".gallery-slider");
+    if (!slider || event.touches.length !== 1) { touch = null; return; }
+    touch = { slider, x: event.touches[0].clientX, y: event.touches[0].clientY };
+  }, { passive: true });
+
+  document.addEventListener("touchend", (event) => {
+    if (!touch) return;
+    const t = event.changedTouches[0];
+    const dx = t.clientX - touch.x;
+    const dy = t.clientY - touch.y;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      goToGallerySlide(touch.slider, currentIndex(touch.slider) + (dx < 0 ? 1 : -1));
+      swipedAt = Date.now();
+    }
+    touch = null;
+  }, { passive: true });
+
   document.addEventListener("click", (event) => {
     const arrow = event.target.closest(".gallery-arrow");
     if (arrow) {
       event.preventDefault();
       event.stopPropagation();
       const slider = arrow.closest(".gallery-slider");
-      if (!slider) return;
-      const slides = Array.from(slider.querySelectorAll(":scope > .slide"));
-      let idx = slides.findIndex((s) => s.classList.contains("active"));
-      if (idx === -1) idx = 0;
-      goToGallerySlide(slider, idx + Number(arrow.dataset.dir));
+      if (slider) goToGallerySlide(slider, currentIndex(slider) + Number(arrow.dataset.dir));
       return;
     }
     const dot = event.target.closest(".gallery-dot");
@@ -215,8 +245,13 @@ function bindGalleryControls() {
       event.preventDefault();
       event.stopPropagation();
       const slider = dot.closest(".gallery-slider");
-      if (!slider) return;
-      goToGallerySlide(slider, Number(dot.dataset.index));
+      if (slider) goToGallerySlide(slider, Number(dot.dataset.index));
+      return;
+    }
+    const cardImage = event.target.closest(".product-card .product-image");
+    if (cardImage && Date.now() - swipedAt > 400) {
+      const detailBtn = cardImage.closest(".product-card").querySelector(".detail-btn");
+      if (detailBtn) openProductModal(Number(detailBtn.dataset.productId));
     }
   });
 }
@@ -233,6 +268,7 @@ function productCard(product) {
         </div>
         <h3>${escapeHtml(product.name)}</h3>
         <div class="meta-row">
+          ${product.reference ? `<span class="meta meta-ref">Réf. ${escapeHtml(product.reference)}</span>` : ""}
           <span class="meta">${escapeHtml(product.size_label)}</span>
           <span class="meta">${escapeHtml(product.mattress_type)}</span>
           <span class="meta">${escapeHtml(product.dimensions)}</span>
@@ -398,6 +434,7 @@ function addToCart(productId, quantity = 1) {
       formatted_price: product.formatted_price,
       image_url: product.image_url,
       pickup_location: product.pickup_location || "",
+      reference: product.reference || "",
       quantity,
     });
   }
@@ -460,7 +497,7 @@ function renderCartModal() {
       <div class="cart-item">
         <div class="cart-item-info">
           <strong>${escapeHtml(item.name)}</strong>
-          <span class="muted">${escapeHtml(item.formatted_price)} × ${item.quantity}</span>
+          <span class="muted">${item.reference ? "Réf. " + escapeHtml(item.reference) + " · " : ""}${escapeHtml(item.formatted_price)} × ${item.quantity}</span>
         </div>
         <div class="cart-item-controls">
           <button class="cart-qty-btn" data-action="decrease" data-product-id="${item.product_id}">−</button>
@@ -506,7 +543,7 @@ function renderOrderCartSummary() {
     return;
   }
   const lines = state.cart
-    .map((item) => `<li>${escapeHtml(item.name)} × ${item.quantity} — ${escapeHtml(item.formatted_price)}</li>`)
+    .map((item) => `<li>${escapeHtml(item.name)}${item.reference ? ` (Réf. ${escapeHtml(item.reference)})` : ""} × ${item.quantity} — ${escapeHtml(item.formatted_price)}</li>`)
     .join("");
   let html = `<ul class="bullet-list">${lines}</ul><p><strong>Total : ${formatGnf(cartTotal())}</strong></p>`;
 
@@ -572,6 +609,7 @@ function openProductModal(productId) {
       <p class="price">${escapeHtml(product.formatted_price)}</p>
       <p class="muted">${escapeHtml(formatRating(product))}</p>
       <div class="detail-meta-grid">
+        ${product.reference ? `<div class="detail-meta-item"><strong>Référence</strong><span>${escapeHtml(product.reference)}</span></div>` : ""}
         <div class="detail-meta-item"><strong>Taille</strong><span>${escapeHtml(product.size_label)}</span></div>
         <div class="detail-meta-item"><strong>Type</strong><span>${escapeHtml(product.mattress_type)}</span></div>
         <div class="detail-meta-item"><strong>Dimensions</strong><span>${escapeHtml(product.dimensions)}</span></div>
@@ -615,6 +653,43 @@ function closeOrderModal() {
   document.getElementById("order-modal").classList.add("hidden");
 }
 
+function whatsappPhone(phone) {
+  let digits = String(phone || "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 9) digits = "224" + digits; // numéro guinéen saisi sans indicatif
+  return digits;
+}
+
+function whatsappInvoiceUrl(order) {
+  const link = window.location.origin + order.invoice_url;
+  const text = `Bonjour ${order.customer_name}, merci pour votre commande chez DjibShop ! Voici votre facture ${order.invoice_number} (${order.formatted_total || ""}) : ${link}`;
+  return `https://wa.me/${whatsappPhone(order.phone)}?text=${encodeURIComponent(text)}`;
+}
+
+function showOrderSuccess(result) {
+  const previous = document.getElementById("order-success-modal");
+  if (previous) previous.remove();
+  const modal = document.createElement("div");
+  modal.className = "modal";
+  modal.id = "order-success-modal";
+  modal.innerHTML = `
+    <div class="modal-card">
+      <button class="modal-close" id="close-success-modal" aria-label="Fermer">&times;</button>
+      <h3>Commande enregistrée ✅</h3>
+      <p class="muted">Nous vous contacterons très vite pour confirmer.</p>
+      <div class="cart-order-summary">
+        <p><strong>Facture : ${escapeHtml(result.invoice_number || "")}</strong></p>
+        <p>Total : <strong>${escapeHtml(result.formatted_total || "")}</strong></p>
+      </div>
+      ${result.invoice_url ? `<a class="btn btn-primary" id="invoice-link" href="${escapeHtml(result.invoice_url)}" target="_blank" rel="noopener">🧾 Voir / enregistrer ma facture</a>` : ""}
+      <p class="muted" style="margin-top:12px">Gardez ce lien : il vous permet de retrouver votre facture à tout moment.</p>
+    </div>`;
+  document.body.appendChild(modal);
+  const close = () => modal.remove();
+  modal.querySelector("#close-success-modal").addEventListener("click", close);
+  modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
+}
+
 async function submitOrder(event) {
   event.preventDefault();
   const form = event.currentTarget;
@@ -623,10 +698,10 @@ async function submitOrder(event) {
   payload.items = state.cart.map((item) => ({ product_id: item.product_id, quantity: item.quantity }));
   try {
     const result = await apiFetch("/api/public/orders", { method: "POST", body: JSON.stringify(payload) });
-    showToast(result.message || `Commande enregistrée. Référence #${result.order_id} — ${result.formatted_total || ""}`);
     form.reset();
     clearCart();
     closeOrderModal();
+    showOrderSuccess(result);
     await refreshAdminDataIfOpen();
   } catch (error) {
     showToast(error.message, true);
@@ -690,7 +765,7 @@ function renderAdminProducts() {
     state.admin.products
       .map((product) => `
     <tr>
-      <td><strong>${escapeHtml(product.name)}</strong><br><span class="muted">${escapeHtml(product.dimensions)}</span></td>
+      <td><strong>${escapeHtml(product.name)}</strong><br><span class="muted">${product.reference ? "Réf. " + escapeHtml(product.reference) + " · " : ""}${escapeHtml(product.dimensions)}</span></td>
       <td>${escapeHtml(product.category)}</td>
       <td>${escapeHtml(product.mattress_type)}</td>
       <td>${escapeHtml(product.size_label)}</td>
@@ -729,7 +804,8 @@ function renderAdminOrders() {
             const loc = order.delivery_mode === "Retrait sur place" && item.pickup_location
               ? ` <span class="muted">(${escapeHtml(item.pickup_location)})</span>`
               : "";
-            return `${escapeHtml(item.product_name)} × ${item.quantity}${loc}`;
+            const ref = item.product_reference ? ` <span class="muted">[${escapeHtml(item.product_reference)}]</span>` : "";
+            return `${escapeHtml(item.product_name)}${ref} × ${item.quantity}${loc}`;
           })
           .join("<br>");
         return `
@@ -746,7 +822,13 @@ function renderAdminOrders() {
         </select>
       </td>
       <td>${escapeHtml(formatDate(order.created_at))}</td>
-      <td><button class="btn btn-secondary delete-order-btn" data-order-id="${order.id}">🗑️</button></td>
+      <td>
+        <div class="order-actions">
+          <a class="btn btn-secondary" href="${escapeHtml(order.invoice_url || "#")}" target="_blank" rel="noopener" title="Facture ${escapeHtml(order.invoice_number || "")}">🧾 Facture</a>
+          <button class="btn btn-secondary wa-invoice-btn" data-order-id="${order.id}" title="Envoyer la facture au client sur WhatsApp">📲 WhatsApp</button>
+          <button class="btn btn-secondary delete-order-btn" data-order-id="${order.id}">🗑️</button>
+        </div>
+      </td>
     </tr>
   `;
       })
@@ -763,6 +845,13 @@ function renderAdminOrders() {
       } catch (error) {
         showToast(error.message, true);
       }
+    })
+  );
+
+  document.querySelectorAll(".wa-invoice-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const order = state.admin.orders.find((o) => o.id === Number(btn.dataset.orderId));
+      if (order) window.open(whatsappInvoiceUrl(order), "_blank", "noopener");
     })
   );
 
@@ -936,6 +1025,45 @@ async function submitProductForm(event) {
   }
 }
 
+/**
+ * Affiche les vignettes des photos en attente d'enregistrement, avec des
+ * flèches pour changer l'ordre. La 1ère photo devient la couverture affichée
+ * sur l'accueil et le catalogue.
+ */
+function renderImagePreview() {
+  const container = document.getElementById("product-image-preview");
+  if (!container) return;
+  const images = state.admin.imagesData;
+  if (!images.length) {
+    container.innerHTML = "Aperçu image";
+    return;
+  }
+  container.innerHTML = images
+    .map(
+      (src, i) => `
+      <div class="preview-thumb">
+        <img src="${src}" alt="Aperçu ${i + 1}">
+        ${i === 0 ? '<span class="preview-cover-badge">Couverture</span>' : ""}
+        <div class="preview-thumb-actions">
+          ${i > 0 ? `<button type="button" class="preview-move-btn" data-action="left" data-index="${i}" aria-label="Déplacer avant">&#8249;</button>` : "<span></span>"}
+          ${i < images.length - 1 ? `<button type="button" class="preview-move-btn" data-action="right" data-index="${i}" aria-label="Déplacer après">&#8250;</button>` : "<span></span>"}
+        </div>
+      </div>
+    `
+    )
+    .join("");
+  container.querySelectorAll(".preview-move-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.index);
+      const swapWith = idx + (btn.dataset.action === "left" ? -1 : 1);
+      if (swapWith < 0 || swapWith >= state.admin.imagesData.length) return;
+      const arr = state.admin.imagesData;
+      [arr[idx], arr[swapWith]] = [arr[swapWith], arr[idx]];
+      renderImagePreview();
+    });
+  });
+}
+
 function bindImageInput() {
   const input = document.querySelector('#product-form [name="image_file"]');
   if (!input) return;
@@ -943,7 +1071,7 @@ function bindImageInput() {
     const files = Array.from(event.target.files || []).slice(0, 6);
     if (!files.length) {
       state.admin.imagesData = [];
-      document.getElementById("product-image-preview").innerHTML = "Aperçu image";
+      renderImagePreview();
       return;
     }
     const readers = files.map(
@@ -956,9 +1084,7 @@ function bindImageInput() {
     );
     Promise.all(readers).then((results) => {
       state.admin.imagesData = results;
-      document.getElementById("product-image-preview").innerHTML = results
-        .map((src) => `<img src="${src}" alt="Aperçu">`)
-        .join("");
+      renderImagePreview();
     });
   });
 }
