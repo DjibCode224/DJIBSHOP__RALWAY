@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from html import escape as html_escape
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -194,6 +195,157 @@ def ensure_site_settings(conn: sqlite3.Connection) -> None:
         conn.commit()
 
 
+# ---------------------------------------------------------------------------
+# Références produit + factures
+# ---------------------------------------------------------------------------
+SHOP_PREFIXES = {"matelas": "MAT", "meubles": "MEU", "electrique": "ELE"}
+SHOP_LABELS = {"matelas": "Matelas", "meubles": "Meubles", "electrique": "Électrique"}
+INVOICE_STATUS_LABELS = {
+    "attente": "En attente de confirmation",
+    "confirmee": "Confirmée",
+    "livraison": "En cours de livraison",
+    "livree": "Livrée",
+    "annulee": "Annulée",
+}
+INVOICE_PHONES = "+224 610 49 23 45 · +224 620 74 47 03"
+
+
+def make_product_reference(shop: str, product_id: int) -> str:
+    """Identifiant unique et permanent d'un produit, ex: MAT-0007, MEU-0012, ELE-0003."""
+    return f"{SHOP_PREFIXES.get(shop, 'MAT')}-{int(product_id):04d}"
+
+
+def invoice_number(order_id: int, created_at: str) -> str:
+    year = (created_at or "")[:4] or "0000"
+    return f"FAC-{year}-{int(order_id):06d}"
+
+
+def invoice_signature(order_id: int) -> str:
+    message = f"invoice:{int(order_id)}".encode("utf-8")
+    return hmac.new(SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()[:24]
+
+
+def invoice_url(order_id: int) -> str:
+    """Lien privé (impossible à deviner) vers la facture d'une commande."""
+    return f"/facture/{int(order_id)}-{invoice_signature(order_id)}"
+
+
+def format_gnf(amount) -> str:
+    return f"{int(amount):,}".replace(",", " ") + " GNF"
+
+
+def format_invoice_date(iso_value: str) -> str:
+    try:
+        dt = datetime.fromisoformat(str(iso_value).replace("Z", "+00:00"))
+        return dt.strftime("%d/%m/%Y") + " à " + dt.strftime("%H:%M")
+    except (ValueError, TypeError):
+        return str(iso_value or "")
+
+
+INVOICE_CSS = """
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 12px; background: #eef2f7; color: #14324a; font-family: "Segoe UI", Arial, sans-serif; }
+  .sheet { max-width: 820px; margin: 0 auto; background: #fff; border-radius: 14px; padding: 36px; box-shadow: 0 10px 30px rgba(20,50,74,.10); }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+  .brand { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; }
+  .brand span { color: #d77b19; }
+  .muted { color: #5e6f7e; font-size: 13px; line-height: 1.6; }
+  .doc { text-align: right; }
+  .doc h1 { margin: 0; font-size: 26px; letter-spacing: 2px; }
+  .badge { display: inline-block; margin-top: 8px; padding: 4px 12px; border-radius: 999px; background: #fbebd8; color: #93500d; font-size: 12px; font-weight: 700; }
+  .badge.cancel { background: #f6dcd8; color: #b44e43; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 28px 0; }
+  .box { border: 1px solid #d8e2ea; border-radius: 12px; padding: 16px; font-size: 14px; line-height: 1.6; }
+  .box h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #5e6f7e; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: #5e6f7e; border-bottom: 2px solid #14324a; padding: 10px 8px; }
+  td { padding: 12px 8px; border-bottom: 1px solid #e3eaf0; vertical-align: top; font-size: 14px; }
+  .num { text-align: right; white-space: nowrap; }
+  .ref { font-family: Consolas, monospace; font-size: 12px; color: #184f80; white-space: nowrap; }
+  .total { display: flex; justify-content: flex-end; margin-top: 18px; }
+  .total div { min-width: 260px; padding: 14px 18px; background: #14324a; color: #fff; border-radius: 12px; display: flex; justify-content: space-between; font-size: 18px; font-weight: 700; gap: 24px; }
+  .note { margin-top: 22px; padding: 14px; background: #f8fbfe; border-radius: 12px; font-size: 13px; }
+  .footer { margin-top: 30px; text-align: center; color: #5e6f7e; font-size: 12.5px; line-height: 1.7; border-top: 1px solid #e3eaf0; padding-top: 18px; }
+  .actions { max-width: 820px; margin: 0 auto 14px; display: flex; gap: 10px; justify-content: flex-end; }
+  .actions button { border: 0; border-radius: 999px; padding: 11px 20px; font-size: 14px; font-weight: 700; background: #1f6fb2; color: #fff; cursor: pointer; }
+  @media (max-width: 640px) {
+    .sheet { padding: 16px; } .grid { grid-template-columns: 1fr; } .doc { text-align: left; }
+    th, td { padding: 8px 4px; font-size: 12px; }
+    th { letter-spacing: 0; font-size: 10px; }
+    .num { white-space: normal; }
+    .ref { font-size: 10.5px; }
+  }
+  @media print { body { background: #fff; padding: 0; } .sheet { box-shadow: none; border-radius: 0; padding: 0; } .actions { display: none; } }
+"""
+
+
+def render_invoice_html(order, items) -> str:
+    esc = html_escape  # tout texte venant du client est échappé (anti-injection)
+    number = invoice_number(order["id"], order["created_at"])
+    total = order["total_gnf"] or sum(i["subtotal_gnf"] for i in items)
+    status = order["status"]
+    badge_class = "badge cancel" if status == "annulee" else "badge"
+    status_label = INVOICE_STATUS_LABELS.get(status, status)
+    shop_label = SHOP_LABELS.get(order["shop"], "")
+
+    rows = "".join(
+        f'<tr><td class="ref">{esc(i["product_reference"] or "—")}</td>'
+        f'<td>{esc(i["product_name"])}</td>'
+        f'<td class="num">{int(i["quantity"])}</td>'
+        f'<td class="num">{esc(format_gnf(i["unit_price_gnf"]))}</td>'
+        f'<td class="num"><strong>{esc(format_gnf(i["subtotal_gnf"]))}</strong></td></tr>'
+        for i in items
+    ) or f'<tr><td colspan="5">{esc(order["product_name"])}</td></tr>'
+
+    if order["delivery_mode"] == "Retrait sur place":
+        places = []
+        for i in items:
+            loc = (i["pickup_location"] or "").strip()
+            if loc and loc not in places:
+                places.append(loc)
+        delivery_html = "<strong>Retrait sur place</strong>"
+        if places:
+            delivery_html += "<br>" + "<br>".join("📍 " + esc(p) for p in places)
+        else:
+            delivery_html += "<br>Lieu à convenir par téléphone"
+    else:
+        delivery_html = (
+            "<strong>Livraison à domicile</strong><br>"
+            f'{esc(order["address"])}<br>{esc(order["city"])}'
+        )
+
+    note_html = ""
+    if (order["notes"] or "").strip():
+        note_html = f'<div class="note"><strong>Note du client :</strong> {esc(order["notes"])}</div>'
+
+    return (
+        '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="robots" content="noindex, nofollow">'
+        f"<title>Facture {esc(number)} — DjibShop</title><style>{INVOICE_CSS}</style></head><body>"
+        '<div class="actions"><button onclick="window.print()">🖨️ Imprimer / Enregistrer en PDF</button></div>'
+        '<div class="sheet">'
+        '<div class="top"><div><div class="brand">Djib<span>Shop</span></div>'
+        f'<div class="muted">Boutique {esc(shop_label)}<br>Conakry, Guinée<br>{esc(INVOICE_PHONES)}</div></div>'
+        f'<div class="doc"><h1>FACTURE</h1><div class="muted">N° <strong>{esc(number)}</strong><br>'
+        f'Date : {esc(format_invoice_date(order["created_at"]))}</div>'
+        f'<span class="{badge_class}">{esc(status_label)}</span></div></div>'
+        '<div class="grid">'
+        f'<div class="box"><h3>Client</h3><strong>{esc(order["customer_name"])}</strong><br>{esc(order["phone"])}</div>'
+        f'<div class="box"><h3>Livraison</h3>{delivery_html}</div></div>'
+        '<div class="table-wrap"><table><thead><tr><th>Réf.</th><th>Désignation</th>'
+        '<th class="num">Qté</th><th class="num">Prix unitaire</th><th class="num">Total</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table></div>"
+        f'<div class="total"><div><span>TOTAL</span><span>{esc(format_gnf(total))}</span></div></div>'
+        f'<div class="note"><strong>Mode de paiement :</strong> {esc(order["payment_method"])}</div>'
+        f"{note_html}"
+        '<div class="footer">Merci pour votre confiance 🙏<br>'
+        f"Une question sur votre commande ? Contactez-nous : {esc(INVOICE_PHONES)}</div>"
+        "</div></body></html>"
+    )
+
+
 def to_public_product(row) -> dict:
     return {
         "id": row["id"],
@@ -213,6 +365,7 @@ def to_public_product(row) -> dict:
         "stock_status": row["stock_status"],
         "featured": bool(row["featured"]),
         "pickup_location": row["pickup_location"],
+        "reference": row["reference"],
     }
 
 
@@ -236,6 +389,8 @@ def to_admin_order(row, items=None) -> dict:
         "items": items or [],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "invoice_number": invoice_number(row["id"], row["created_at"]),
+        "invoice_url": invoice_url(row["id"]),
     }
 
 
@@ -433,6 +588,8 @@ def init_database() -> None:
     ensure_column(conn, "products", "shop", "TEXT NOT NULL DEFAULT 'matelas'")
     ensure_column(conn, "products", "pickup_location", "TEXT NOT NULL DEFAULT ''")
     ensure_column(conn, "products", "images", "TEXT NOT NULL DEFAULT '[]'")
+    ensure_column(conn, "products", "reference", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(conn, "order_items", "product_reference", "TEXT NOT NULL DEFAULT ''")
     ensure_column(conn, "orders", "shop", "TEXT NOT NULL DEFAULT 'matelas'")
     ensure_column(conn, "contacts", "shop", "TEXT NOT NULL DEFAULT 'matelas'")
     conn.execute("UPDATE orders SET updated_at = created_at WHERE updated_at = '' OR updated_at IS NULL")
@@ -545,6 +702,23 @@ def init_database() -> None:
                 (*item, now_iso(), now_iso()),
             )
 
+    # Références uniques pour les produits déjà existants (et pour les produits de démo)
+    conn.execute(
+        """
+        UPDATE products
+        SET reference = CASE shop WHEN 'meubles' THEN 'MEU-' WHEN 'electrique' THEN 'ELE-' ELSE 'MAT-' END
+                        || printf('%04d', id)
+        WHERE reference = '' OR reference IS NULL
+        """
+    )
+    conn.execute(
+        """
+        UPDATE order_items
+        SET product_reference = COALESCE((SELECT reference FROM products WHERE products.id = order_items.product_id), '')
+        WHERE product_reference = '' OR product_reference IS NULL
+        """
+    )
+
     conn.commit()
     conn.close()
 
@@ -607,6 +781,8 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path.startswith("/api/"):
             return self.handle_api_get(parsed)
+        if parsed.path.startswith("/facture/"):
+            return self.serve_invoice(parsed.path[len("/facture/"):])
         if parsed.path in ("/meubles", "/meubles/"):
             self.directory = str(PUBLIC_MEUBLES_DIR)
             self.path = "/index.html"
@@ -627,6 +803,40 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
         if parsed.path in ("/", "/matelas", "/matelas/"):
             self.path = "/index.html"
         return SimpleHTTPRequestHandler.do_GET(self)
+
+    def _send_html(self, html_text: str, status=HTTPStatus.OK) -> None:
+        body = html_text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def serve_invoice(self, token_path: str):
+        """Affiche la facture d'une commande. Le lien contient une signature secrète : sans elle, 404."""
+        order_id_str, _, signature = token_path.strip("/").partition("-")
+        valid = (
+            order_id_str.isdigit()
+            and signature.isascii()
+            and hmac.compare_digest(signature, invoice_signature(int(order_id_str)))
+        )
+        not_found = (
+            "<!DOCTYPE html><meta charset='utf-8'><title>Facture introuvable</title>"
+            "<body style='font-family:sans-serif;text-align:center;padding:60px'>"
+            "<h2>Facture introuvable</h2><p>Ce lien n'est pas valide.</p></body>"
+        )
+        if not valid:
+            return self._send_html(not_found, HTTPStatus.NOT_FOUND)
+        conn = db_connection()
+        order = conn.execute("SELECT * FROM orders WHERE id = ?", (int(order_id_str),)).fetchone()
+        if not order:
+            conn.close()
+            return self._send_html(not_found, HTTPStatus.NOT_FOUND)
+        items = conn.execute("SELECT * FROM order_items WHERE order_id = ? ORDER BY id", (order["id"],)).fetchall()
+        conn.close()
+        return self._send_html(render_invoice_html(order, items))
 
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -872,6 +1082,7 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
                     {
                         "product_id": item["product_id"],
                         "product_name": item["product_name"],
+                        "product_reference": item["product_reference"],
                         "unit_price_gnf": item["unit_price_gnf"],
                         "quantity": item["quantity"],
                         "subtotal_gnf": item["subtotal_gnf"],
@@ -989,7 +1200,7 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
                 return json_response(self, {"error": "La quantité doit être supérieure à zéro."}, HTTPStatus.BAD_REQUEST)
 
             product = conn.execute(
-                "SELECT id, name, price_gnf, pickup_location FROM products WHERE id = ? AND shop = ?", (product_id, shop)
+                "SELECT id, name, price_gnf, pickup_location, reference FROM products WHERE id = ? AND shop = ?", (product_id, shop)
             ).fetchone()
             if not product:
                 conn.close()
@@ -1005,6 +1216,7 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
                     "quantity": quantity,
                     "subtotal_gnf": subtotal,
                     "pickup_location": product["pickup_location"] or "",
+                    "product_reference": product["reference"] or "",
                 }
             )
 
@@ -1044,8 +1256,8 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
         for item in resolved_items:
             conn.execute(
                 """
-                INSERT INTO order_items (order_id, product_id, product_name, unit_price_gnf, quantity, subtotal_gnf, pickup_location)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO order_items (order_id, product_id, product_name, unit_price_gnf, quantity, subtotal_gnf, pickup_location, product_reference)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_id,
@@ -1055,9 +1267,11 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
                     item["quantity"],
                     item["subtotal_gnf"],
                     item["pickup_location"],
+                    item["product_reference"],
                 ),
             )
         conn.commit()
+        created_row = conn.execute("SELECT created_at FROM orders WHERE id = ?", (order_id,)).fetchone()
         conn.close()
         logger.info(
             "Nouvelle commande #%s (%s) : %s article(s), total %s GNF",
@@ -1071,6 +1285,8 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
                 "total_gnf": total_gnf,
                 "formatted_total": f"{total_gnf:,}".replace(",", " ") + " GNF",
                 "message": "Commande bien enregistrée. Nous vous répondrons dans un bref délai.",
+                "invoice_number": invoice_number(order_id, created_row["created_at"]),
+                "invoice_url": invoice_url(order_id),
             },
             HTTPStatus.CREATED,
         )
@@ -1116,6 +1332,12 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
             raise ValueError("Le prix doit être numérique.") from exc
         if price <= 0:
             raise ValueError("Le prix doit être supérieur à zéro.")
+        # Le champ "rating" est détourné en "Couleur" (texte) pour Meubles/Électrique.
+        # On ne doit jamais planter le serveur si ce n'est pas un nombre : on met 0 à la place.
+        try:
+            float(body.get("rating") or 0)
+        except (TypeError, ValueError):
+            body["rating"] = 0
         return price
 
     def create_product(self, shop="matelas"):
@@ -1157,8 +1379,12 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
                 now_iso(),
             ),
         )
-        conn.commit()
         product_id = cur.lastrowid
+        conn.execute(
+            "UPDATE products SET reference = ? WHERE id = ?",
+            (make_product_reference(shop, product_id), product_id),
+        )
+        conn.commit()
         row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
         conn.close()
         return json_response(self, {"success": True, "product": to_public_product(row)}, HTTPStatus.CREATED)
@@ -1253,6 +1479,7 @@ class DjibShopHandler(SimpleHTTPRequestHandler):
             {
                 "product_id": item["product_id"],
                 "product_name": item["product_name"],
+                "product_reference": item["product_reference"],
                 "unit_price_gnf": item["unit_price_gnf"],
                 "quantity": item["quantity"],
                 "subtotal_gnf": item["subtotal_gnf"],
