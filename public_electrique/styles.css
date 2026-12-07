@@ -333,7 +333,9 @@ button { cursor: pointer; }
 .product-card { display: flex; flex-direction: column; }
 
 .product-image {
-  height: 190px;
+  aspect-ratio: 4 / 5;
+  position: relative;
+  overflow: hidden;
   background: linear-gradient(135deg, #e9f2fb, #f9e8d7);
   display: flex;
   align-items: center;
@@ -344,6 +346,12 @@ button { cursor: pointer; }
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.product-image > img,
+.product-detail-visual > img {
+  position: absolute;
+  inset: 0;
 }
 
 .product-placeholder { font-size: 48px; }
@@ -489,6 +497,61 @@ th {
   border-radius: 10px;
 }
 
+.preview-thumb {
+  position: relative;
+  width: 90px;
+  height: 90px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.preview-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.preview-cover-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: var(--gold);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  z-index: 2;
+}
+
+.preview-thumb-actions {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  right: 4px;
+  display: flex;
+  justify-content: space-between;
+  z-index: 2;
+}
+
+.preview-move-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(20, 50, 74, 0.75);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
 #home-background-preview span {
   text-align: center;
 }
@@ -556,6 +619,9 @@ th {
 }
 
 .product-detail-visual {
+  aspect-ratio: 4 / 5;
+  position: relative;
+  align-self: start;
   min-height: 300px;
   border-radius: 20px;
   overflow: hidden;
@@ -876,3 +942,26 @@ th {
 
 .product-detail-visual.gallery-slider { min-height: 300px; }
 .product-detail-visual.gallery-slider .slide { min-height: 300px; }
+
+/* ===== GALERIE FAÇON FACEBOOK / TIKTOK ===== */
+.gallery-slider { touch-action: pan-y; }
+.product-card .product-image { cursor: pointer; }
+
+.gallery-counter {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+/* ===== RÉFÉRENCE PRODUIT / FACTURE ===== */
+.meta-ref { background: #e8f1f9; color: var(--blue-dark); font-weight: 700; }
+.order-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.order-actions .btn { padding: 8px 12px; font-size: 13px; white-space: nowrap; }
+#invoice-link { display: block; text-align: center; width: 100%; }
